@@ -1,0 +1,150 @@
+<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bay Tram 3D</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>html,body,#map{margin:0;height:100%;background:#9cc9e8}
+.p{position:fixed;left:8px;right:8px;background:#10262ee6;color:#fff;border-radius:10px;padding:10px;font:15px system-ui;display:flex;gap:8px;flex-wrap:wrap;align-items:center;z-index:2}
+#top{top:8px}#bot{bottom:22px}button,select{font:600 15px system-ui;padding:11px;border:0;border-radius:8px}button{flex:1}select{max-width:100%}</style></head><body>
+<div id="map"></div>
+<canvas id="cab" style="position:fixed;inset:0;width:100%;height:100%;z-index:1;touch-action:none"></canvas>
+<div class="p" id="top"><select id="rt" aria-label="Route"></select><span id="hud"></span><div id="msg" role="status" style="width:100%">Loading the tram network… If this doesn’t change within a minute, open this file in Chrome on a computer.</div></div>
+<div class="p" id="bot"><button id="br">Brake ↓</button><button id="pw">Power ↑</button><button id="dr">Doors D</button><button id="vw">View V</button><button id="gg">Gong space</button></div>
+<script>
+window.onerror=e=>{document.getElementById('msg').textContent='Error: '+e};
+if(!window.maplibregl)document.getElementById('msg').textContent='The 3D map library didn’t load. Check your connection and reload.';
+const $=i=>document.getElementById(i),say=s=>$('msg').textContent=s,K=111320,KX=K*Math.cos(34.93*Math.PI/180);
+const m=p=>[p[0]*KX,p[1]*K],dist=(a,b)=>Math.hypot(...m(a).map((v,i)=>v-m(b)[i]));
+let routes=[],P,S,stops,x=0,v=0,notch=0,n=0,doors=false,served=false,cab=true,ready=false,score=0,last=0;
+const map=new maplibregl.Map({container:'map',center:[138.6,-34.928],zoom:14,maxPitch:85,maxZoom:24,style:{version:8,
+ sources:{sat:{type:'raster',tileSize:256,maxzoom:19,tiles:['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],attribution:'Imagery: Esri, Maxar, Earthstar Geographics'},
+ osm:{type:'vector',url:'https://tiles.openfreemap.org/planet'}},
+ layers:[{id:'sat',type:'raster',source:'sat'},{id:'bld',type:'fill-extrusion',source:'osm','source-layer':'building',minzoom:14,paint:{'fill-extrusion-color':['step',['coalesce',['get','render_height'],5],'#c98f6f',6,'#e0cfae',12,'#b9b4ab',30,'#8fa6b8'],'fill-extrusion-height':['max',3.5,['coalesce',['get','render_height'],5]],'fill-extrusion-base':['coalesce',['get','render_min_height'],0],'fill-extrusion-opacity':1,'fill-extrusion-vertical-gradient':true}}]}});
+const Q='[out:json][timeout:60];rel["route"="tram"](-35.0,138.49,-34.89,138.63)->.r;.r out geom;node(r.r);out;';
+const F=`Entertainment Centre,9080,5736
+Bonython Park,9134,5791
+Thebarton,9181,5842
+Royal Adelaide Hospital,9211,5872
+City West,9212,5924
+Adelaide Railway Station,9213,5981
+Festival Plaza,9196,5991
+Art Gallery,9214,6030
+University,9215,6062
+Botanic Gardens,9216,6095
+Rundle Mall,9229,5999
+Pirie Street,9253,6000
+Victoria Square,9285,5998
+City South,9330,6000
+South Terrace,9358,5993
+Greenhill Road,9428,5915
+Wayville,9462,5897
+Goodwood Road,9502,5866
+Forestville,9535,5822
+Black Forest,9560,5758
+South Road,9598,5705
+Glandore,9625,5665
+Beckman Street,9646,5620
+South Plympton,9670,5576
+Marion Road,9690,5538
+Plympton Park,9714,5490
+Morphettville,9737,5442
+Glengowrie Depot,9753,5405
+Glengowrie,9770,5360
+Glenelg East,9790,5300
+Brighton Road,9803,5215
+Jetty Road,9803,5170
+Moseley Square,9803,5120`.split('\n').map(l=>{const[n,a,o]=l.split(',');return{n,p:[138+o/1e4,-(34+a/1e4)]}});
+function fallback(){const g=(a,b)=>Array.from({length:Math.abs(b-a)+1},(_,i)=>a<b?a+i:a-i);
+ return[['Glenelg to Royal Adelaide Hospital',[...g(32,10),5,4,3]],['Glenelg to Festival Plaza',[...g(32,10),6]],['Botanic Gardens to Entertainment Centre',[9,8,7,5,4,3,2,1,0]]].flatMap(([n,a])=>[[n,a],[n.split(' to ').reverse().join(' to '),[...a].reverse()]]).map(([name,a])=>{const path=a.map(i=>F[i].p),s=[0];for(let i=1;i<path.length;i++)s.push(s[i-1]+dist(path[i-1],path[i]));return{name,path,s,st:a.map((i,k)=>({name:F[i].n,at:s[k]}))}})}
+async function data(){for(const u of['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter']){
+ try{const r=await fetch(u,{method:'POST',signal:AbortSignal.timeout(8000),body:new URLSearchParams({data:Q})});if(r.ok){const j=await r.json();if(j.elements.length)return j.elements}}catch(e){}}throw 0}
+function build(rel,names){const ways=rel.members.filter(w=>w.type=='way'&&w.geometry&&!/platform/.test(w.role)).map(w=>w.geometry.map(p=>[p.lon,p.lat]));
+ let path=[];ways.forEach((w,i)=>{if(!path.length){const nx=ways[i+1];if(nx&&Math.min(dist(w[0],nx[0]),dist(w[0],nx.at(-1)))<Math.min(dist(w.at(-1),nx[0]),dist(w.at(-1),nx.at(-1))))w.reverse();path=w}
+  else{if(dist(path.at(-1),w.at(-1))<dist(path.at(-1),w[0]))w.reverse();path.push(...w.slice(1))}});
+ const s=[0];for(let i=1;i<path.length;i++)s.push(s[i-1]+dist(path[i-1],path[i]));
+ const st=rel.members.filter(q=>q.type=='node'&&/stop/.test(q.role)).map(q=>{let b=0,bd=1e9;path.forEach((p,i)=>{const d=dist(p,[q.lon,q.lat]);if(d<bd){bd=d;b=i}});return{name:(names[q.ref]||'Tram stop'),at:s[b]}}).sort((a,b)=>a.at-b.at);
+ return{name:rel.tags.name||rel.tags.ref,path,s,st}}
+function at(d){d=Math.max(0,Math.min(S.at(-1),d));let i=1;while(i<S.length-1&&S[i]<d)i++;const f=(d-S[i-1])/(S[i]-S[i-1]||1);return[P[i-1][0]+(P[i][0]-P[i-1][0])*f,P[i-1][1]+(P[i][1]-P[i-1][1])*f]}
+function load(){const r=routes[$('rt').value];P=r.path;S=r.s;stops=r.st;x=stops[0].at;v=notch=score=n=0;doors=served=false;
+ map.getSource('line').setData({type:'Feature',geometry:{type:'LineString',coordinates:P}});
+ map.getSource('stops').setData({type:'FeatureCollection',features:stops.map(q=>({type:'Feature',geometry:{type:'Point',coordinates:at(q.at)}}))});
+ say('At '+stops[0].name+'. Open and close the doors, then add power.')}
+map.on('error',e=>{if(e.sourceId=='osm')say('The 3D building data didn’t load.')});
+function facades(){const make=(name,wall,glass,cols,rows,brick)=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d');g.fillStyle=wall;g.fillRect(0,0,64,64);
+  if(brick){g.fillStyle='#0002';for(let y=0;y<64;y+=4){g.fillRect(0,y,64,1);for(let x=y%8;x<64;x+=8)g.fillRect(x,y,1,4)}}
+  const w=64/cols,h=64/rows;for(let i=0;i<cols;i++)for(let j=0;j<rows;j++){g.fillStyle='#eee';g.fillRect(i*w+w*.18,j*h+h*.18,w*.64,h*.6);g.fillStyle=glass;g.fillRect(i*w+w*.23,j*h+h*.23,w*.54,h*.5)}
+  map.addImage(name,g.getImageData(0,0,64,64),{pixelRatio:2})};
+ make('brick','#a65f45','#34495a',2,2,1);make('render','#d8cbb2','#41586a',2,2);make('stone','#c2a77d','#2f3f4c',3,3,1);make('office','#b8b6b0','#4d6d85',4,4);make('glass','#6f8b9e','#9fc4d8',4,4);
+ map.setPaintProperty('bld','fill-extrusion-pattern',['step',['coalesce',['get','render_height'],5],['match',['%',['to-number',['id'],0],3],0,'brick',1,'render','stone'],9,['match',['%',['to-number',['id'],0],2],0,'stone','office'],24,'glass'])}
+map.once('style.load',async()=>{facades();const empty={type:'geojson',data:{type:'FeatureCollection',features:[]}};for(const i of['line','stops','tram'])map.addSource(i,empty);
+ map.addLayer({id:'line',type:'line',source:'line',paint:{'line-color':'#ffd400','line-width':3}},'bld');
+ map.addLayer({id:'stops',type:'circle',source:'stops',paint:{'circle-radius':7,'circle-color':'#fff','circle-stroke-width':3,'circle-stroke-color':'#0d4f66'}});
+ map.addLayer({id:'tram',type:'fill-extrusion',source:'tram',paint:{'fill-extrusion-color':['get','c'],'fill-extrusion-base':['get','b'],'fill-extrusion-height':['get','h']}});
+ let note='';try{const el=await data(),names={};el.forEach(e=>{if(e.type=='node'&&e.tags)names[e.id]=e.tags.name});
+  routes=el.filter(e=>e.type=='relation').map(r=>build(r,names)).filter(r=>r.path.length>1&&r.st.length>1)}catch(e){}
+ if(!routes.length){routes=fallback();note=' Live track data didn’t load, so this is the approximate built-in track.'}
+ routes.forEach((r,i)=>$('rt').add(new Option(r.name,i)));load();if(note)$('msg').textContent+=note;ready=true;requestAnimationFrame(loop)});
+$('rt').onchange=()=>{load();$('rt').blur()};
+function box(a,b,w,base,h,c,off=0){const p=m(at(a)),q=m(at(b)),dx=q[0]-p[0],dy=q[1]-p[1],l=Math.hypot(dx,dy)||1,nx=-dy/l,ny=dx/l,g=(P,s)=>[(P[0]+nx*(off+s*w/2))/KX,(P[1]+ny*(off+s*w/2))/K];
+ const r=[g(p,1),g(q,1),g(q,-1),g(p,-1)];return{type:'Feature',properties:{b:base,h,c},geometry:{type:'Polygon',coordinates:[[...r,r[0]]]}}}
+function tram(f){const o=[];for(const[a,len]of[[f-9,9],[f-20,10],[f-30,9]]){const z=a+len;
+ for(const t of[a+1,z-2.6])o.push(box(t,t+1.6,2.2,0,.55,'#161a1d'));
+ o.push(box(a,z,2.55,.45,1.25,'#e8ecee'),box(a,z,2.6,1.25,1.5,'#c4122f'),box(a+.2,z-.2,2.45,1.5,2.75,'#1d2b36'),box(a,z,2.55,2.75,3.25,'#e8ecee'),box(a+2,z-2,1.8,3.25,3.6,'#7b858c'));
+ for(let q=a;q<z;q+=2.2)o.push(box(q,q+.15,2.6,1.5,2.75,'#e8ecee'));
+ for(const q of[a+2,z-3.4])for(const side of[-1.27,1.27])o.push(box(q,q+1.3,.1,.5,2.7,'#f2b705',side))}
+ for(const q of[f-10,f-21])o.push(box(q,q+1,2.3,.6,3,'#22272b'));
+ o.push(box(f,f+.5,2.2,.5,1.4,'#c4122f'),box(f-15.5,f-15.3,.15,3.6,5,'#22272b'),box(f-15.6,f-15.2,1.8,5,5.12,'#22272b'));
+ for(const side of[-.8,.8])o.push(box(f+.45,f+.55,.4,.8,1.05,'#fff6c2',side));return o}
+function door(){if(v>0)return say('Stop first.');if(!doors){doors=true;notch=0;const d=stops[n]&&stops[n].at-x;if(!served&&stops[n]&&Math.abs(d)<12){served=true;score+=Math.round(100-Math.abs(d)*7);say(Math.abs(d).toFixed(1)+' m '+(d>0?'short':'long')+'.')}else say('Doors open.')}
+ else{doors=false;if(served){served=false;n++;say(stops[n]?'Next stop '+stops[n].name+'.':'End of the line. Score '+score+'.')}else say('Doors closed.')}}
+const power=d=>{if(doors)return say('Close the doors first.');notch=Math.max(-4,Math.min(4,notch+d))};
+let ac;function gong(){ac=ac||new AudioContext();const o=ac.createOscillator(),a=ac.createGain();o.frequency.value=700;a.gain.setValueAtTime(.2,ac.currentTime);a.gain.exponentialRampToValueAtTime(.001,ac.currentTime+1);o.connect(a).connect(ac.destination);o.start();o.stop(ac.currentTime+1)}
+const act={pw:()=>power(1),br:()=>power(-1),dr:door,vw:()=>cab=!cab,gg:gong};for(const i in act)$(i).onclick=()=>ready&&act[i]();
+onkeydown=e=>{const k={ArrowUp:'pw',ArrowDown:'br',d:'dr',D:'dr',v:'vw',V:'vw',' ':'gg'}[e.key];if(k){e.preventDefault();if(ready&&!e.repeat)act[k]()}};
+const T=window.THREE;let R3,sc,cm,lever,wiper,gauge,tex,drawn,yaw=0,drag=null;
+if(T){R3=new T.WebGLRenderer({canvas:$('cab'),alpha:true,antialias:true});R3.setPixelRatio(Math.min(2,devicePixelRatio));
+ sc=new T.Scene();cm=new T.PerspectiveCamera(60,1,.05,10);cm.position.y=-.06;sc.add(new T.HemisphereLight(0xffffff,0x303840,.9));const sun=new T.DirectionalLight(0xfff2dd,.5);sun.position.set(1,2,-1);sc.add(sun);
+ const mat=(c,r=.75)=>new T.MeshStandardMaterial({color:c,roughness:r});
+ const add=(geo,c,x,y,z,p=sc,rx=0,ry=0,rz=0)=>{const o=new T.Mesh(geo,mat(c));o.position.set(x,y,z);o.rotation.set(rx,ry,rz);p.add(o);return o};
+ const B=(w,h,d)=>new T.BoxGeometry(w,h,d),C=(r,h)=>new T.CylinderGeometry(r,r,h,20);
+ const arc=x=>-1.08+.5*x*x;
+ const tube=(y,dz,r,c)=>add(new T.TubeGeometry(new T.CatmullRomCurve3([-.7,-.45,-.2,0,.2,.45,.7].map(x=>new T.Vector3(x,y,arc(x)+dz))),40,r,12),c,0,0,0);
+ gauge=document.createElement('canvas');gauge.width=1280;gauge.height=256;tex=new T.CanvasTexture(gauge);tex.anisotropy=8;
+ const face=new T.PlaneGeometry(1.36,.272,40,6),q=face.attributes.position;for(let i=0;i<q.count;i++)q.setZ(i,arc(q.getX(i))-q.getY(i)*.55);
+ const panel=new T.Mesh(face,new T.MeshBasicMaterial({map:tex}));panel.position.y=-.31;sc.add(panel);
+ tube(-.166,-.09,.012,0x101214);tube(-.47,.11,.045,0x70767b);tube(-.54,.06,.05,0x24282b);
+ for(const k of[-1,1]){const e=add(new T.SphereGeometry(.09,20,14),0xb9bec2,k*.73,-.36,arc(.7)-.02);e.scale.set(.7,1.7,1);
+  add(B(.4,.05,.9),0xd5d8da,k*.99,-.5,-.55);add(B(.3,.6,.9),0x15181a,k*1.02,-.83,-.55);
+  add(B(.085,1.4,.08),0x121416,k*.93,.14,-1.33,sc,0,0,k*.11);add(B(.05,1.3,.05),0x6d7378,k*1.1,.08,-1.05,sc,0,0,k*.07)}
+ add(B(2.4,.8,.1),0x0d0f10,0,-.93,-1.2);add(B(2.5,.2,.2),0x0a0b0c,0,.66,-1.3);add(B(2.5,.05,.05),0x55595c,0,.55,-1.28);
+ add(B(.21,.27,.04),0x0b0d0e,-.84,.34,-1.15,sc,0,.3);add(B(.17,.23,.01),0x9fb2bd,-.832,.34,-1.125,sc,0,.3);
+ add(new T.TorusGeometry(.065,.018,10,28),0x596066,.14,-.43,arc(.14)+.14,sc,Math.PI/2);
+ add(B(.18,.1,.34),0x121416,.52,-.53,-.82,sc,.12);
+ lever=new T.Group();lever.position.set(.52,-.48,-.82);sc.add(lever);add(C(.016,.1),0x565d62,0,.05,0,lever);add(B(.09,.04,.05),0x0b0c0d,0,.11,0,lever);
+ wiper=new T.Group();wiper.position.set(-.62,-.2,-1.3);sc.add(wiper);add(B(.012,.55,.01),0x15171a,0,.27,0,wiper);add(B(.012,.45,.01),0x15171a,.05,.2,0,wiper,0,0,-.2);
+ $('cab').onpointerdown=e=>drag=e.clientX-yaw*400;$('cab').onpointermove=e=>{if(drag!==null)yaw=Math.max(-.7,Math.min(.7,(e.clientX-drag)/400))};$('cab').onpointerup=$('cab').onpointercancel=()=>{drag=null;yaw=0}}
+function cockpit(){$('cab').style.display=cab&&T?'':'none';if(!cab||!T)return;
+ const W=innerWidth,H=innerHeight;if(R3.domElement.width!=Math.floor(W*R3.getPixelRatio())||cm.aspect!=W/H){R3.setSize(W,H,false);cm.aspect=W/H;cm.updateProjectionMatrix()}
+ cm.rotation.y=-yaw;lever.rotation.x=-notch*.14;
+ const key=[Math.round(v*3.6),notch,doors,n,score,$('rt').value].join();if(key!=drawn){drawn=key;paint()}R3.render(sc,cm)}
+function paint(){const g=gauge.getContext('2d'),r=(x,y,w,h,c)=>{g.fillStyle=c;g.fillRect(x,y,w,h)},o=(x,y,d,c)=>{g.fillStyle=c;g.beginPath();g.arc(x,y,d,0,7);g.fill()},tx=(t,x,y,z,c,w)=>{g.fillStyle=c;g.font='bold '+z+'px monospace';g.textAlign='center';g.fillText(t,x,y,w)};
+ r(0,0,1280,256,'#14171a');for(let i=0;i<40;i++)o(20+i*32,14,5,'#f4f6f7');
+ ['#555','#eee','#eee','#777','#777','#246','#999','#999','#999'].forEach((c,i)=>r(28+i%3*34,58+Math.floor(i/3)*56,24,24,c));
+ ['#811','#888','#888','#f60','#bbb','#bbb','#353','#353','#b22'].forEach((c,i)=>r(150+i%3*34,62+Math.floor(i/3)*56,24,24,c));
+ o(345,128,82,'#555b60');o(345,128,75,'#050607');for(let k=0;k<=80;k+=20){const a=(k*3-120)*Math.PI/180;tx(k,345+56*Math.sin(a),134-56*Math.cos(a),16,'#eee')}
+ const a=(v*3.6*3-120)*Math.PI/180;g.strokeStyle='#f43';g.lineWidth=5;g.beginPath();g.moveTo(345,128);g.lineTo(345+60*Math.sin(a),128-60*Math.cos(a));g.stroke();tx(Math.round(v*3.6)+' km/h',345,180,20,'#cf3');
+ r(450,40,400,196,'#22272c');r(478,62,170,92,'#8aa04a');tx(stops[n]?stops[n].name:'End of line',563,100,22,'#14210a',160);tx(stops[n]?Math.round(stops[n].at-x)+' m':'',563,135,22,'#14210a');
+ for(let i=0;i<5;i++)r(480+i*34,166,22,16,'#99a');for(let i=0;i<20;i++)r(664+i%4*24,66+Math.floor(i/4)*24,17,17,i>15?'#cc9':'#aab');
+ [['#922',775,70],['#249',810,70],['#a52',775,130],[doors?'#f33':'#3f8',812,135],['#c22',762,192],['#c22',800,200]].forEach(([c,X,Y])=>o(X,Y,14,c));
+ r(868,48,262,190,'#2d3338');r(935,76,128,100,'#66806a');tx(notch>0?'PWR '+notch:notch<0?'BRK '+-notch:'COAST',999,112,24,'#0c1a10');tx(doors?'DOORS OPEN':'DOORS SHUT',999,142,17,'#0c1a10');tx('SCORE '+score,999,166,17,'#0c1a10');
+ for(let i=0;i<4;i++){r(892,80+i*28,20,18,'#dde');r(1088,80+i*28,20,18,'#dde')}
+ r(1140,36,140,220,'#6c7278');[['#b22',70,0],['#aaa',70,1],['#249',130,0],['#c22',130,1],['#249',130,2],['#f70',190,0],['#d70',190,1],['#c22',190,2]].forEach(([c,Y,i])=>r(1152+i*40,Y,32,30,c));tex.needsUpdate=true}
+function loop(now){const dt=Math.min(.05,(now-last)/1000||0);last=now;
+ v=Math.max(0,v+(notch>0?notch*.3*(1-v/30):notch<0?notch*.35:-.08)*dt);x=Math.min(S.at(-1),x+v*dt);
+ if(stops[n]&&x>stops[n].at+20&&!served){say('Missed '+stops[n].name+'.');n++}
+ map.getSource('tram').setData({type:'FeatureCollection',features:cab?[]:tram(x)});
+ const eye=at(cab?x:x-55),look=at(cab?x+32:x-8);
+ if(dist(eye,look)>1)map.jumpTo(map.calculateCameraOptionsFromTo(new maplibregl.LngLat(...eye),cab?3.2:18,new maplibregl.LngLat(...look),0));
+ $('hud').textContent=Math.round(v*3.6)+' km/h, '+(notch>0?'power '+notch:notch<0?'brake '+-notch:'coast')+(stops[n]?', '+stops[n].name+' in '+Math.round(stops[n].at-x)+' m':'')+', score '+score;
+ cockpit();requestAnimationFrame(loop)}
+</script></body></html>
